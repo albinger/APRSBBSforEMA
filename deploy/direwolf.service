@@ -1,0 +1,19 @@
+# Example systemd unit for Direwolf as a KISS TNC on TCP port 8001.
+# Put KISSPORT 8001 (and your sound card / PTT settings) in /etc/direwolf.conf.
+# Skip this if your distro's direwolf package already ships a unit, or if you
+# use a Bluetooth KISS radio instead.
+
+[Unit]
+Description=Direwolf soundcard TNC
+After=sound.target
+
+[Service]
+Type=simple
+User=emsbbs
+SupplementaryGroups=audio dialout
+ExecStart=/usr/bin/direwolf -t 0 -c /etc/direwolf.conf
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

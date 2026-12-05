@@ -1,0 +1,34 @@
+# systemd unit for the APRS BBS for EMS
+# Install:  sudo cp deploy/ems-bbs.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now ems-bbs
+# Logs:     journalctl -u ems-bbs -f
+#
+# Assumes the app is at /opt/ems-bbs/app with its venv in ./venv and runs as
+# the unprivileged user "emsbbs" (see docs/DEV_ENVIRONMENT.md).
+
+[Unit]
+Description=APRS BBS for EMS (regional node)
+Wants=network-online.target
+After=network-online.target direwolf.service mosquitto.service
+
+[Service]
+Type=simple
+User=emsbbs
+Group=emsbbs
+SupplementaryGroups=dialout audio
+# WorkingDirectory matters today: config.ini, aprs.db and the tocalls cache are
+# opened with relative paths (CODE_REVIEW R11).
+WorkingDirectory=/opt/ems-bbs/app
+ExecStart=/opt/ems-bbs/app/venv/bin/python -u main.py
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=10
+
+# Light hardening
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
