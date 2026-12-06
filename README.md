@@ -1,8 +1,8 @@
-# APRS BBS for EMS
+# APRS BBS for EMA
 
 *Based on TC²-BBS APRS Version by TheCommsChannel*
 
-> **APRS BBS for EMS:** this is a fork of TC²-BBS APRS by TheCommsChannel, adapted for emergency communications, with regional nodes linked statewide over MQTT. **Not for private traffic:** everything is plain text and shared statewide. Start with [FORK_NOTES.md](FORK_NOTES.md).
+> **APRS BBS for EMA:** this is a fork of TC²-BBS APRS by TheCommsChannel, adapted for emergency communications, with regional nodes linked statewide over MQTT. **Not for private traffic:** everything is plain text and shared statewide. Start with [FORK_NOTES.md](FORK_NOTES.md).
 
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/B0B1OZ22Z)
