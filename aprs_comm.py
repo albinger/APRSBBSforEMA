@@ -126,7 +126,7 @@ def send_bulletin(bulletin_id, bulletin_text):
         print(f"Failed to send urgent bulletin: {e}")
 
 
-# FORK-NOTE (Phase 1-2): becomes radio.py: the ONE KISS connection (D3), RX loop, ACKs,
+# FORK-NOTE (Phases 1, 3): becomes radio.py: the ONE KISS connection (D3), RX loop, ACKs,
 # RX de-dup + reply cache [R2], RF rate limits [R21], paced/capped replies [R17].
 # Respond-only (D4): this loop is the only code that ever writes to the TNC.
 def start():

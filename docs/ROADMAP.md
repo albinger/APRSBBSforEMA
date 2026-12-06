@@ -20,6 +20,8 @@ Remaining housekeeping, if not already done:
 ## Phase 1 — Hardening a standalone node  *(~2–3 weekends)*  ← **required before federation**
 
 Goal: one regional node reliable enough for an activation, following D3–D5, D8 and D9.
+Storage stays in SQLite for this phase; Phase 3 moves it to MQTT. Keep fixes small where Phase 3
+will replace the code (e.g. the R7 timestamp fix).
 Fixes that don't depend on the fork's design decisions (R2, R5, R7, R9–R12, R14) could also go
 upstream as pull requests.
 
@@ -42,7 +44,6 @@ upstream as pull requests.
 - [ ] UTC timestamps; `0` = never expire; display local time (R7)
 - [ ] Validate callsigns in `S` (R14)
 - [ ] TOCALL lookup: timeout, bundled fallback, optional (R9)
-- [ ] DB: WAL mode, `schema_version` table + migration runner
 - [ ] Fix help typo (R18); remove circular import (R19)
 
 **Exit:** 7 days on the Pi with no unplanned restarts. A test with a digipeater in range creates no
@@ -50,62 +51,80 @@ duplicate posts. Re-sending the same `P` twice gives `Already posted`. A scripte
 from one call gets throttled while other users are still served. Pulling and restoring the KISS
 connection recovers without intervention.
 
-## Phase 2 — Refactor to a core service layer  *(~1–2 weekends)*
+## Phase 2 — Storage bench test (gate) — ✅ **COMPLETE (2026-12-05): GO**
 
-- [ ] `core.py` with `post_bulletin()`, `send_message()`, `list_bulletins()`, etc.
-- [ ] `commands.py` becomes parse-only (text in → core call → reply lines out)
-- [ ] `radio.py` owns the one KISS connection (D3)
-- [ ] Migration v2 (FEDERATION_DESIGN §10): `record_id`, `seq`, `hash`, `scope`, `priority`, etc.
-      Every new local record gets `<NODE>-<seq>` and a SHA-256 hash, even before federation exists (D7)
-- [ ] Simulated KISS interface (`KISS_INTERFACE = SIM`) so two instances can run on the Windows
-      laptop without radios
+Verifies decision D10 (MQTT retained topics as the shared store) on real hardware.
 
-**Exit:** all tests green; RF behavior identical to Phase 1.
+- [x] On the Pi: `sudo apt install mosquitto` and `./venv/bin/pip install "paho-mqtt>=2.0"`
+- [x] Run 1 (2026-12-05, Mosquitto 2.0.21, MQTT v5): 8/10. T1/T5/T9 pass → **GO**. T7/T8 zombies confirmed
+- [x] Run 2 (MQTT v5, all tests): 10/12; T11/T12 pass, so the **tombstone fix is confirmed**
+- [x] Run 3 (MQTT 3.1.1): 8/12; expiry lost across the bridge (T3, T10), so **v3.1.1 is rejected, v5 mandatory**
+- [ ] Keep the `spike-results-*` folders; results are logged in FEDERATION_DESIGN §4.6.1
 
-## Phase 3 — Statewide bulletins over MQTT  *(~2–3 weekends)*
+**Exit:** a documented go/no-go on D10, with the Mosquitto version that was tested.
 
-- [ ] `federation.py` using `paho-mqtt` 2.x (`CallbackAPIVersion.VERSION2`), plain TCP to the **local** broker
-- [ ] `[FEDERATION]` config section; disabled by default
-- [ ] Envelope + validation; hash verification; dedup on `record_id`; per-origin `seq` gap logging (D7)
-- [ ] Outbox table + publisher thread; QoS 1; delete on PUBACK
-- [ ] **Rate limiting, federation side:** ingress per origin node and per author, payload/length/time
-      checks, throttling with cool-down; egress limits on own outbox (FEDERATION_DESIGN §7.3–7.4)
-- [ ] `PS` / `PSU` commands (open to all, rate-limited)
-- [ ] `L` tags `[ST]` / `[NE]`; `L S`, `L L` filters; urgent statewide sorts first
-- [ ] Status topic with Last-Will (`online`/`offline`), plus throttle state
-- [ ] Mosquitto bridge config per node + hub, plain text (see `deploy/mosquitto/`)
+## Phase 3 — Store refactor (MQTT-backed, still standalone)  *(~2 weekends)*
+
+Moves the single node onto the new storage model **before** any linking, so federation becomes a
+bridge config change plus statewide commands.
+
+- [ ] Mosquitto as a required local service (`deploy/mosquitto/node-bridge.conf`, bridge section
+      commented out); `autosave_on_changes` for durability
+- [ ] `records.py`: build/validate/hash records, IDs `<NODE>-<seq>`, topic helpers (D7)
+- [ ] `store.py`: paho-mqtt 2.x client (`CallbackAPIVersion.VERSION2`, MQTT v5) to localhost; publish
+      retained with expiry and wait for PUBACK; startup load; live subscription
+- [ ] `index.py`: SQLite index + local state (FEDERATION_DESIGN §10), WAL; rebuild from broker on startup
+- [ ] `core.py` + parse-only `commands.py`; `radio.py` owns the one KISS connection (D3)
+- [ ] Tombstones for `D <id>` (never empty-message deletes); re-assert live and at startup; expiry filtering in every query
+- [ ] One-time migration: upstream `bulletins`/`messages` rows → local records
+- [ ] Simulated KISS interface (`KISS_INTERFACE = SIM`) for testing without radios
+
+**Exit:** all tests green; RF behavior identical to Phase 1. Deleting `bbs.db` and restarting loses no
+bulletins or messages.
+
+## Phase 4 — Statewide bulletins over MQTT  *(~2 weekends)*
+
+- [ ] `[FEDERATION]` config; enable the bridge section (`topic emsbbs/<st>/v1/state/# both 1`, MQTT v5)
+- [ ] Hub broker (`deploy/mosquitto/hub.conf`)
+- [ ] `PS` / `PSU` commands (open to all, rate-limited); records under `…/state/bulletin/<NODE>/<seq>`
+- [ ] **Rate limiting, federation side:** live-ingress limits per origin and per author, suppression,
+      egress cap (FEDERATION_DESIGN §7.3–7.4)
+- [ ] `L` tags `[ST]` / `[NE]`; `L S`, `L L`, `L U`; urgent sorts first
+- [ ] Status topic with Last-Will; throttle state in status
+- [ ] Tombstone re-assert for zombies (§4.5)
 
 **Test plan:**
-1. Two instances + Mosquitto on the Windows laptop (SIM interface).
+1. Two instances + three brokers on one machine (SIM interface), the same layout as the bench test.
 2. Two Pis on the bench with real radios on different test frequencies, bridged through a hub.
 3. Take one node's WAN down, post 5 bulletins on the other, restore the WAN: all 5 arrive exactly once.
-4. Flood test: a script publishes 200 records as a fake node. Receivers throttle it and keep working,
-   and the throttle shows in logs and status.
-5. Confirm nothing received over MQTT is ever transmitted on RF.
+4. Bring up a brand-new third node: it shows all current statewide bulletins within a minute.
+5. Flood test: a script publishes 200 records as a fake node. Receivers suppress them and keep
+   working, and the throttle shows in logs and status.
+6. Retract a bulletin while a node is offline, then bring the node back: the bulletin stays gone.
+7. Confirm nothing received over MQTT is ever transmitted on RF.
 
 **Exit:** two regional nodes in the field for a month, used for at least one net or exercise.
 
-## Phase 4 — Operations  *(~2 weekends)*
+## Phase 5 — Operations  *(~2 weekends)*
 
 - [ ] `N` command: node status table from retained status topics
-- [ ] **Sync request** topic: a node asks an origin to re-publish a missing `seq` range; new or
-      long-offline nodes catch up on current statewide bulletins (D7)
+- [ ] Purge tool (`tools/purge_origin.py`): tombstone every record from a misbehaving origin or author
 - [ ] Optional Ed25519 per-node signature (`sig`) for attribution (not access control)
-- [ ] Health status: uptime, outbox depth, last RF heard, rate-limit counters, version
-- [ ] Nightly `sqlite3 .backup` to USB stick or remote
+- [ ] Health status: uptime, bridge queue/link state, last RF heard, rate-limit counters, version
+- [ ] Nightly backup: `mosquitto.db` (the content) and `sqlite3 .backup` of `bbs.db` (local state)
 - [ ] Install script or Ansible playbook for building new nodes reproducibly
 
-## Phase 5 — Cross-node direct messages  *(~2–3 weekends)*
+## Phase 6 — Cross-node direct messages  *(~2 weekends)*
 
-- [ ] `users` table populated on every RF interaction; retained `directory/<NODE>` publish
+- [ ] `users` table populated on every RF interaction; retained `…/state/directory/<NODE>`
 - [ ] `S <call>` routing: local → directory → `@NODE` explicit
-- [ ] `…/msg/<NODE>` inbox handling: store in the recipient's mailbox; **no RF notification** (D4).
-      The recipient sees the "msg for you" hint on their next contact
-- [ ] Optional read receipts back to the sender's node, shown in `M`
-- [ ] Unknown recipient / destination offline: keep in the outbox with a TTL, then mark failed in the
-      sender's `M`
+- [ ] Messages as retained records under `…/state/msg/<TO_NODE>/<ORIGIN>/<seq>` (14-day expiry);
+      indexed into the recipient's mailbox; **no RF notification** (D4)
+- [ ] `D <id>` publishes a tombstone, so the message disappears statewide
+- [ ] Destination node offline: nothing extra is needed, because the record waits retained on the
+      hub until the node returns. Unknown recipient: reply `No such user - use CALL@NODE`
 
-## Phase 6 — Exercise, document, deploy
+## Phase 7 — Exercise, document, deploy
 
 - [ ] Use it in a Simulated Emergency Test (SET); write an after-action review; tune rate limits
 - [ ] Operator quick-reference card (one page: commands, examples, the "not private" notice)

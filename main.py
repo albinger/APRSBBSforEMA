@@ -23,7 +23,7 @@ def scheduled_cleanup():
 # (federation testing) and systemd doesn't depend on the working directory.
 # FORK-NOTE [R12]: configure the logging module here instead of print().
 # FORK-NOTE (Phase 1): rename banner below to 'APRS BBS for EMS' (credit TC2-BBS in README).
-# FORK-NOTE (Phase 3): start federation.py (MQTT) here. It only touches the DB, never the radio (D4).
+# FORK-NOTE (Phase 3): start store.py (MQTT client to the local broker). It never touches the radio (D4).
 def main():
     banner = """
 \033[96m

@@ -10,15 +10,17 @@ and they share statewide bulletins (and later, messages) with each other over MQ
 
 | Document | What's in it |
 |---|---|
-| `docs/FEDERATION_DESIGN.md` | Design decisions D1–D9, architecture, records, topics, commands, **rate limiting** |
+| `docs/FEDERATION_DESIGN.md` | Design decisions D1–D10 (D10: content stored as retained MQTT records), architecture, records, topics, commands, **rate limiting** |
 | `docs/CODE_REVIEW.md` | Findings R1–R21 on the upstream code; matching `# FORK-NOTE [Rn]` comments in the source |
 | `docs/ROADMAP.md` | Phased plan with checklists and exit criteria (Phase 0 complete) |
 | `docs/DEV_ENVIRONMENT.md` | Windows 11 dev setup, Raspberry Pi deployment, field-node checklist |
 | `deploy/` | systemd units, Mosquitto node-bridge and hub examples |
+| `tools/bridge_spike.py` | Bench test for the MQTT retained-store design (roadmap Phase 2); run it on the Pi |
 
 ## Status
 
 * **Phase 0 complete:** the upstream code runs unchanged on the Pi.
+* **Next:** Phase 2 bench test (`tools/bridge_spike.py`) decides whether MQTT can be the content store.
 * The Python source is still **unchanged from upstream** apart from added `# FORK-NOTE` review comments.
   User-visible renaming (startup banner, welcome text) is the first item in Phase 1.
 * `example_config.ini` has commented-out `[FEDERATION]` and `[LIMITS]` blocks documenting planned settings.
@@ -38,7 +40,7 @@ real fork, and it's good attribution.
 ```bash
 git fetch upstream && git merge upstream/main
 ```
-Keeping fork-specific code in **new modules** (`core.py`, `radio.py`, `federation.py`, `ratelimit.py`)
+Keeping fork-specific code in **new modules** (`core.py`, `radio.py`, `store.py`, `index.py`, `records.py`, `ratelimit.py`)
 rather than heavily editing upstream files makes those merges much easier.
 
 ## License obligations (GPLv3)

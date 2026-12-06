@@ -236,7 +236,7 @@ There's no test suite. `commands.handle_command()` and `database.py` are easy to
 the DB path is configurable (R11). Add `pytest` before refactoring so behavior is locked in.
 
 ### R21 — No rate limiting anywhere — **High** (new, per decision D8)
-`aprs_comm.py` main loop; future `federation.py`
+`aprs_comm.py` main loop; future `store.py`
 
 Nothing limits how often a station can send commands, how many posts it can make, or how much a
 reply can transmit. A stuck radio, a misconfigured client, or a misbehaving node could fill the

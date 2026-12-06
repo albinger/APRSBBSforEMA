@@ -37,6 +37,6 @@ APRS_PATH = config.get("DEFAULT", "APRS_PATH", fallback="WIDE1-1").split(",")
 RAW_PACKET_DISPLAY = config.getboolean("DEFAULT", "RAW_PACKET_DISPLAY", fallback=False)
 KISS_INTERFACE = config.get("DEFAULT", "KISS_INTERFACE", fallback="TCP").upper()
 SERIAL_PORT = config.get("DEFAULT", "SERIAL_PORT", fallback="/dev/rfcomm0")
-# FORK-NOTE (Phase 3): read the [FEDERATION] section here (see example_config.ini),
+# FORK-NOTE (Phases 3-4): read [FEDERATION] and [LIMITS] here (see example_config.ini),
 # and validate values at startup (NODE_ID format, allow-list file exists, etc.).
 SERIAL_BAUDRATE = config.getint("DEFAULT", "SERIAL_BAUDRATE", fallback=9600)

@@ -7,10 +7,9 @@ import config
 
 
 # FORK-NOTE [R11]: 'aprs.db' is a relative path; make DB_PATH configurable.
-# FORK-NOTE (Phase 1): enable PRAGMA journal_mode=WAL and busy_timeout - the MQTT
-# thread will write concurrently with the RF thread. Add a schema_version table and
-# migrations (v2 adds record_id/seq/hash/scope/priority, outbox, node_seq; see
-# docs/FEDERATION_DESIGN.md section 10).
+# FORK-NOTE (Phase 3, design D10): bulletins and messages move to retained MQTT records
+# (store.py). This file becomes index.py: a rebuildable SQLite index plus node-local
+# state (read flags, seq, rate counters, audit) in WAL mode. See FEDERATION_DESIGN 4 and 10.
 def init_db():
     conn = sqlite3.connect('aprs.db')
     cursor = conn.cursor()

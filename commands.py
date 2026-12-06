@@ -4,7 +4,7 @@
 import database
 import aprs_comm
 
-# FORK-NOTE [R19]: commands <-> aprs_comm is a circular import. In Phase 2 this
+# FORK-NOTE [R19]: commands <-> aprs_comm is a circular import. In Phase 3 this
 # module becomes parse-only: text in -> core.py call -> reply lines out.
 # FORK-NOTE [R13]: SSID is stripped, so all SSIDs of a call share one mailbox.
 # Open system by design (D6): no access control; rate limits [R21] contain abuse.
@@ -29,7 +29,7 @@ def handle_command(callsign, command):
             f"From {m[0]} ({m[2]}): {m[1]}" for m in messages
         ] or ["No messages for you."]
 
-    # FORK-NOTE (Phase 3): add 'PS' (statewide) and 'PSU' (statewide urgent) - open to all (D6),
+    # FORK-NOTE (Phase 4): add 'PS' (statewide) and 'PSU' (statewide urgent) - open to all (D6),
     # rate-limited [R21]. Same author + same text within 30 min -> 'Already posted' [R2].
     elif cmd in ['POST', 'P']:
         if arg:
@@ -41,7 +41,7 @@ def handle_command(callsign, command):
         args = arg.split(' ', 1)
         if len(args) == 2:
             # FORK-NOTE [R14]: recipient is not upper-cased or validated before use as an addressee.
-            # FORK-NOTE (Phase 5): if recipient isn't a local user, route via the MQTT directory
+            # FORK-NOTE (Phase 6): if recipient isn't a local user, route via the MQTT directory
             # or explicit CALL@NODE syntax.
             recipient, message = args
             database.add_message(normalized_callsign, recipient, message)

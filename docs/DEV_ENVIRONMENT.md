@@ -36,11 +36,23 @@ After roadmap item R11 (`--config`), create `lab/ne/config.ini` and `lab/sw/conf
 python main.py --config lab\ne\config.ini
 python main.py --config lab\sw\config.ini
 ```
-With the Phase 2 simulated interface (`KISS_INTERFACE = SIM`) you don't need a radio at all.
+With the Phase 3 simulated interface (`KISS_INTERFACE = SIM`) you don't need a radio at all.
+
+### Storage bench test (roadmap Phase 2)
+Run on the Pi, as your normal user (not sudo), from the repo folder:
+```bash
+sudo apt install mosquitto            # the test starts its own brokers on ports 18830-18832
+./venv/bin/pip install "paho-mqtt>=2.0"
+./venv/bin/python tools/bridge_spike.py
+./venv/bin/python tools/bridge_spike.py --bridge-proto mqttv311
+```
+Each run prints a PASS/FAIL table and leaves a `spike-results-<time>/` folder with `results.json`
+and every broker's log. FEDERATION_DESIGN §4.6 explains what each result means.
+Your normal Mosquitto on port 1883 is not touched.
 
 ### Watching MQTT traffic
 ```powershell
-mosquitto_sub -h localhost -t "emsbbs/#" -v
+mosquitto_sub -h localhost -t "emsbbs/#" -v -V mqttv5
 ```
 MQTT Explorer (GUI) is handy too.
 

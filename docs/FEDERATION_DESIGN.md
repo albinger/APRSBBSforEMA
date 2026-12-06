@@ -1,9 +1,12 @@
 # APRS BBS for EMS — Federation Design (statewide linking of regional nodes over MQTT)
 
-Status: **DRAFT v2** (revised 2026-12-05 with project decisions below). Phase 0 complete.
+Status: **DRAFT v3** (2026-12-05). v3 adopts MQTT retained topics as the store for shared
+content (decision D10). **Bench test complete 2026-12-05** (§4.6.1): D10 confirmed, MQTT v5
+bridges mandatory, deletes are always tombstones.
+Phase 0 complete.
 
 > ⚠️ **NOT FOR PRIVATE COMMUNICATIONS.** Everything in this system — RF packets, MQTT traffic between
-> nodes, and the database on every node — is **unencrypted plain text** and is copied to every
+> nodes, and the data on every node — is **unencrypted plain text** and is copied to every
 > regional node statewide. Do **not** use it for anything requiring privacy: patient/medical
 > information, personal identifying information, victim or evacuee details, law-enforcement
 > sensitive traffic, etc. Use an appropriate channel for those.
@@ -13,29 +16,29 @@ Status: **DRAFT v2** (revised 2026-12-05 with project decisions below). Phase 0 
 | # | Decision | Consequence for the code |
 |---|---|---|
 | D1 | **No encryption anywhere.** All APRS and inter-node traffic is plain text. | No TLS on MQTT bridges; works the same over Internet, VPN or AREDN. |
-| D2 | **Not for privacy-required comms** (banner above). | Show a short notice in the help/welcome text and README. |
-| D3 | **One radio per instance**, always via **KISS** (serial or TCP). | One KISS connection, owned by one module. No multi-port logic. |
-| D4 | **The BBS never initiates RF transmissions.** It only *responds* to queries. | Remove the "you have a message" notification on `S`, and the BLN broadcast on `PU`. No beacons. Federation traffic never goes to RF. |
-| D5 | **Retries are the operator's job.** No response → operator re-sends the command. | No outbound retry/ACK-tracking machinery. The BBS must handle re-sent commands gracefully (§6). |
-| D6 | **Open system, governed by FCC licensing rules**, not by system access control. | No allow-lists, PINs, or broker ACLs. Any licensed op may post local or statewide. |
-| D7 | **Signed / serialized / uniquely keyed records** in every DB. | Every record has a global ID, a per-origin sequence number and a content hash (§4). Used for integrity, de-duplication and gap detection — not for security. |
-| D8 | **Rate limiting** is the control against a rogue node or misconfigured client. | Limits on RF commands, posting, replies, and inbound/outbound federation traffic (§7). |
-| D9 | **Urgent = priority only.** Not transmitted unsolicited. | Urgent items are listed first and flagged in replies to users who query the BBS. |
+| D2 | **Not for privacy-required comms** (banner above). | Short notice in help text and README. |
+| D3 | **One radio per instance**, always via **KISS** (serial or TCP). | One KISS connection, owned by one module. |
+| D4 | **The BBS never initiates RF transmissions.** It only *responds* to queries. | No "you have a message" packets, no BLN broadcasts, no beacons. Federation traffic never goes to RF. |
+| D5 | **Retries are the operator's job.** | No outbound retry machinery. Re-sent commands must be safe (§6). |
+| D6 | **Open system, governed by FCC licensing rules**, not access control. | No allow-lists, PINs, or broker accounts/ACLs. |
+| D7 | **Signed / serialized / uniquely keyed records.** | Every record has `<origin>-<seq>` ID and a SHA-256 hash (§4.2). |
+| D8 | **Rate limiting** is the control against a rogue node or misconfigured client. | Limits on RF and federation ingress/egress (§7). |
+| D9 | **Urgent = priority only.** | Listed first and flagged in replies; never transmitted unsolicited. |
+| D10 | **Content lives in MQTT; state lives in SQLite.** Each record is one retained MQTT message. Mosquitto bridges replicate it, and MQTT v5 expiry ages it out. SQLite keeps only node-local state plus a rebuildable index. | §4. *Confirmed by bench test 2026-12-05 (§4.6.1): MQTT v5 bridges mandatory; deletes are always tombstones.* |
 
 ## 2. Goals
 
 | # | Goal | Phase |
 |---|---|---|
 | G1 | Each region runs its own BBS, reachable by RF, and works **fully standalone** when the link is down | 1 |
-| G2 | **Statewide bulletins**: posted at any node, stored in the DB of every node, listed by `L` | 3 |
-| G3 | **Urgent bulletins sort first** and are flagged in every reply where relevant | 3 |
+| G2 | **Statewide bulletins** posted at any node and available at every node | 3 |
+| G3 | **Urgent bulletins sort first** and are flagged in replies | 3 |
 | G4 | **Rate limiting** at every ingress (RF and MQTT) | 1 (RF), 3 (MQTT) |
-| G5 | Node health visible statewide (which regions are up, last-seen, throttled) | 4 |
-| G6 | **Direct messages between users on different nodes** — delivered into the destination node's DB; the recipient finds them with `M` | 5 |
-| G7 | Store-and-forward: posts made while the link is down are delivered when it returns | 3 |
+| G5 | Node health visible statewide | 4 |
+| G6 | **Direct messages between users on different nodes**; the recipient finds them with `M` | 5 |
+| G7 | Posts made while the link is down are delivered when it returns; a new or long-offline node catches up automatically | 3 |
 
-**Non-goals:** replacing Winlink for formal traffic (ICS-213 etc.), web UI, real-time chat,
-attachments, any private traffic.
+**Non-goals:** replacing Winlink, web UI, real-time chat, attachments, any private traffic.
 
 ## 3. Topology
 
@@ -46,38 +49,41 @@ attachments, any private traffic.
          ┌───────────────────────┐          │       ┌──────────────────────┐       │
          │  Region NE  (Pi)      │          │       │  State hub broker    │       │
          │  1 radio via KISS     │          │       │  (Mosquitto, VPS or  │       │
-         │  BBS      ◄──► local  │◄─bridge──┼──────►│   EOC server)        │◄──────┤
-         │           mosquitto   │          │       └──────────────────────┘       │
-         └───────────────────────┘          │                 ▲                    │
-                                            │                 │ bridge             │
+         │  BBS  ◄──► local      │◄─bridge──┼──────►│   EOC server)        │◄──────┤
+         │        mosquitto      │  MQTT v5 │       └──────────────────────┘       │
+         │  (holds the records)  │          │                 ▲                    │
+         └───────────────────────┘          │                 │ bridge             │
          ┌───────────────────────┐          │       ┌─────────┴────────────┐       │
          │  Region SW  (Pi) ...  │◄─bridge──┘       │  Region C  (Pi) ...  │◄──────┘
          └───────────────────────┘                  └──────────────────────┘
 ```
 
-**Every node runs its own local Mosquitto broker; the BBS only talks to `localhost:1883`.** The local
-broker is bridged to a state hub broker (optionally two hub addresses for failover).
+* Every node runs its own Mosquitto broker; the BBS only talks to `localhost:1883`.
+* Each node's broker holds that node's **local** records plus a full copy of all **statewide**
+  records. The hub holds the statewide set too, which is what lets new nodes catch up.
+* RF and MQTT are separate paths. RF is request/response with users; MQTT only moves records
+  between brokers. Nothing from MQTT is transmitted on RF unsolicited (D4).
 
-* The BBS code never deals with WAN outages or remote host names — the bridge does.
-* Bridges with `cleansession false` + QoS 1 + persistence queue traffic while the WAN is down (G7).
-* Later, regions can bridge to each other directly without changing application code.
+## 4. Storage model (D10)
 
-RF and MQTT are **completely separate paths**: RF is request/response with users; MQTT only moves
-records between databases. Nothing received over MQTT is ever transmitted on RF unsolicited (D4).
+### 4.1 Content in MQTT, state in SQLite
 
-## 4. Records: signed, serialized, uniquely keyed
-
-Every federated record (bulletin or message) carries:
-
-| Field | Meaning |
+| Lives in MQTT (retained, replicated) | Lives in SQLite (this node only) |
 |---|---|
-| `id` | Global unique key: `<origin_node>-<seq>`, e.g. `NE-000142`. Primary de-dup key. |
-| `origin_node` | Node where the record was created |
-| `seq` | Per-origin monotonically increasing integer. Lets receivers detect **gaps** (missed records) |
-| `hash` | SHA-256 over the canonical record (all fields except `hash`/`sig`). Integrity check and the record's "signature" in Phase 3 |
-| `sig` | *(reserved, Phase 4+, optional)* Ed25519 signature by the origin node for attribution. Not access control (D6) |
+| Statewide bulletins | Index of current records (rebuildable from the broker) |
+| Local bulletins (on a topic the bridge does not forward) | Short display IDs (`B12`) |
+| Messages, local and cross-node | Per-user message state: read / deleted |
+| Node status, user directory | Own sequence counter |
+| Deletions (tombstones, §4.5) | Rate-limit counters, suppressed origins/authors |
+| | Audit log, user last-seen |
 
-### Envelope (JSON, UTF-8)
+Rule of thumb: **if another node needs it, or it must survive losing the SD card's SQLite file, it's
+an MQTT record. If it describes this node's view or users, it's SQLite.** Deleting `bbs.db` loses
+read flags and counters, but no bulletins or messages: the index rebuilds on startup.
+
+### 4.2 Record format
+
+One record = one retained QoS 1 message, JSON, UTF-8, ≤ 1 KB.
 
 ```json
 {
@@ -96,73 +102,172 @@ Every federated record (bulletin or message) carries:
 }
 ```
 
-Direct messages (Phase 5) add `"to": "K0XYZ"`, `"to_node": "SW"`.
+* `id` = `<origin_node>-<seq>`; `seq` increases per origin and is stored in SQLite. On startup the
+  node also scans its own retained records and continues from the higher of the two values.
+* `hash` = SHA-256 over the canonical JSON of every other field (sorted keys, no whitespace).
+  A record whose hash doesn't verify is ignored and logged.
+* `expires` is in the JSON **and** sent as the MQTT v5 *Message Expiry Interval*, so the broker
+  drops it and the app can check it as well.
+* Messages (Phase 5) add `"to": "K0XYZ"`, `"to_node": "SW"`.
 
-Rules:
-* The record is created and hashed **once**, at the origin, and stored verbatim on every node.
-  A node that receives a record whose `hash` doesn't match its content drops it and logs it.
-* Every node stores `id`, `origin_node`, `seq`, `hash` in its DB (UNIQUE on `id`).
-  Receiving an `id` already in the DB → ignore (loop/duplicate guard independent of the broker).
-* A node ignores records whose `origin_node` is itself.
-* Each node remembers the highest `seq` seen per origin. A jump (e.g. 140 → 145) is logged as a gap;
-  Phase 4 adds a *sync request* so a node can ask the origin to re-publish missing records — this also
-  lets a brand-new or long-offline node catch up on current statewide bulletins.
-* All times UTC ISO-8601 (`Z`). (Requires fix R7.)
-* `text` ≤ 67 chars (APRS message limit), since all entry is via RF.
+### 4.3 Topics
 
-## 5. Topic namespace
+Root `emsbbs/<st>/v1` (`<st>` = state postal code, lower-case). Only `…/state/#` is bridged.
 
-Root: `emsbbs/<st>/v1` (`<st>` = state postal code, lower-case).
+| Topic | Retained | Content |
+|---|---|---|
+| `…/state/bulletin/<ORIGIN>/<seq>` | yes | Statewide bulletin |
+| `…/state/msg/<TO_NODE>/<ORIGIN>/<seq>` | yes | Cross-node direct message (Phase 5) |
+| `…/state/status/<NODE>` | yes | online/offline (Last-Will), version, counts, throttle state |
+| `…/state/directory/<NODE>` | yes | Callsigns active at that node in the last N days (Phase 5) |
+| `…/local/<NODE>/bulletin/<seq>` | yes | Local bulletin (not bridged) |
+| `…/local/<NODE>/msg/<CALL>/<seq>` | yes | Local direct message (not bridged) |
 
-| Topic | Retained | QoS | Purpose |
-|---|---|---|---|
-| `…/bulletin/state` | no | 1 | Statewide bulletins (normal + urgent) |
-| `…/msg/<NODE>` | no | 1 | Direct-message inbox for a node (Phase 5) |
-| `…/status/<NODE>` | **yes** | 1 | `online`/`offline` (Last-Will), version, last `seq`, throttle state |
-| `…/directory/<NODE>` | **yes** | 1 | Callsigns recently active at that node (Phase 5 routing) |
-| `…/sync/<NODE>` | no | 1 | Requests to `<NODE>` to re-publish a `seq` range (Phase 4) |
+Bridge line on every node: `topic emsbbs/<st>/v1/state/# both 1` (see `deploy/mosquitto/`).
 
-`<NODE>` is a short upper-case region ID (≤ 4 chars) shown on RF as `[NE]`.
+### 4.4 How the app uses the broker
+
+* **Startup:** connect with MQTT v5 and subscribe to `emsbbs/<st>/v1/#`. The broker sends every
+  retained record (flag `retain=1`). Verify the hash, upsert into the SQLite index, then drop index
+  rows whose topic no longer exists (expired or deleted while the BBS was down).
+  Bulk startup records do **not** count against rate limits; only live (`retain=0`) arrivals do.
+* **Live:** each arriving record → verify → rate-limit check (§7.3) → index. A record from a
+  throttled origin or author is indexed as `suppressed` and not shown to users.
+* **Expiry:** MQTT does **not** notify anyone when a retained message expires. So every query
+  filters on `expires < now`, and a daily cleanup removes expired index rows.
+* **Posting:** RF command → rate limit and duplicate check → assign `seq` → build record and hash →
+  publish retained to the local broker with expiry → **wait for PUBACK** → reply `Posted B12`.
+  If the local broker doesn't confirm within 3 s, reply `BBS store busy, resend later` (D5).
+  The bridge does the rest: store-and-forward, delivery to the hub and the other nodes.
+* **No outbox table and no sync protocol.** The bridge queue covers outages. Retained-on-subscribe
+  covers catch-up, which is the main simplification over design v2.
+
+### 4.5 Deleting records
+
+Most records simply **expire**. Explicit deletes (`D <id>`, retracting a bulletin) **must** use a **tombstone** (bench tests T7/T8 confirmed the zombie problem):
+a retained record with the same topic, `"type":"tombstone"` and `"ref":"NE-000142"`, which keeps the
+original expiry. A tombstone is used rather than an empty retained message because:
+
+* an empty delete leaves nothing behind, so a stale copy that a reconnecting broker re-sends
+  (a "zombie") can silently bring the record back (bench tests T7/T8);
+* a tombstone is itself retained and replicated. Every node remembers tombstoned IDs in SQLite and
+  never shows them again. The **node that issued the tombstone** re-publishes it if it ever sees the
+  deleted record reappear on the broker, which self-heals zombies. (That node is the origin for a
+  retracted bulletin, or the recipient's node for a deleted message.)
+
+Tombstones expire along with the record they replace, so nothing accumulates. Re-assert runs both
+live and at BBS startup (bench tests T11/T12 verified the mechanism).
+
+### 4.6 Bench test gate — run `tools/bridge_spike.py` before Phase 3
+
+The design depends on Mosquitto bridge behavior that hasn't been verified in this project yet. The
+script starts three throw-away brokers (node A ↔ hub ↔ node B) on your Pi and runs twelve tests:
+
+| Test | Checks | If it fails |
+|---|---|---|
+| T1 | Retained record crosses two bridges and is still retained | **Blocking.** Re-run with `--bridge-proto mqttv311`. If both fail, fall back to §4.7 |
+| T2 | One delivery per node, no echo loop | Duplicates are harmless (dedup on `id`); an endless loop would be blocking. Check logs |
+| T3 | v5 expiry crosses the bridge and is enforced | App still enforces `expires`; add a janitor at the **origin** node to publish tombstones at expiry |
+| T4 | Empty retained delete propagates | Tombstones (§4.5) don't depend on this; note only |
+| T5 | Post while hub down arrives after restore | **Blocking** for G7. Check bridge session settings in the logs |
+| T6 | Post while other node down arrives after restore | Retained-on-subscribe may cover this anyway; check whether it arrived late or not at all |
+| T7 | Deleted record does not come back when an offline node returns | Expected risk. Tombstones + re-assert (§4.5) handle it |
+| T8 | Deleted record does not come back when the hub returns | Same as T7 |
+| T9 | Record survives `kill -9` 0.5 s after publish | Raise durability: keep `autosave_on_changes true`/`autosave_interval 1`; check SD card/SSD |
+| T10 | Record expired during downtime is gone on restart | App filters on `expires` anyway; cosmetic |
+| T11 | Tombstone + re-assert heals the T7 zombie | **Blocking** for D10 now that T7 fails: without it, deletes are unreliable |
+| T12 | Tombstone + re-assert heals the T8 zombie | Same as T11 |
+
+**Go / no-go:** T1, T5 and T9 must pass (with either bridge protocol), and T11/T12 must pass
+if T7/T8 fail. Everything else has a mitigation above. Keep the `spike-results-*` folder: it has `results.json` and every broker's log.
+
+### 4.6.1 Results log
+
+**Run 1: 2026-12-05, Raspberry Pi, Mosquitto 2.0.21, bridges MQTT v5: 8/10 passed. Gate: GO.**
+
+| Test | Result | Notes |
+|---|---|---|
+| T1, T2, T4, T5, T6, T9, T10 | PASS | Retain flag preserved across two bridges; no echo; store-and-forward both ways; survives `kill -9` |
+| T3 | PASS | v5 expiry crosses the bridge (B saw 9 s remaining of 10 s) and is enforced on every broker |
+| T7 | **FAIL** | Record deleted while B was offline came back on **A, H and B**. B re-sent its stale retained copy when its bridge reconnected, and that copy spread statewide |
+| T8 | **FAIL** | Record deleted on A while the hub was offline came back on **A only**. The hub's stale copy was sent to A when A's bridge re-subscribed, after A had already deleted locally |
+
+Conclusions:
+* D10 holds. Retained MQTT works as the shared store on this Mosquitto version.
+* **Zombies are real**, in both directions, exactly as predicted. Plain empty-message deletes must
+  **not** be used by the BBS, so tombstones with re-assert (§4.5) are **required**, not optional.
+* Expiry is safe: it carries across the bridge, and a broker that was down while a record expired
+  doesn't bring it back (T10). Since most records simply expire, zombies only affect explicit
+  deletes and retractions.
+* The MQTT 3.1.1 comparison run isn't needed: v5 passed the gate, and only v5 carries expiry.
+
+**Run 2: 2026-12-05, Mosquitto 2.0.21, MQTT v5, all 12 tests: 10/12. Tombstone fix CONFIRMED.**
+
+| Test | Result | Notes |
+|---|---|---|
+| T1–T6, T9, T10 | PASS | Same as run 1 |
+| T7, T8 | FAIL (expected) | Plain deletes. This time T8 brought the record back on **all three** brokers (run 1: A only). Zombie outcomes depend on timing, so plain deletes are unreliable |
+| T11 | **PASS** | Tombstone ended on A, H and B; re-published 2× |
+| T12 | **PASS** | Tombstone ended on A, H and B; re-published 4× |
+
+**Run 3: 2026-12-05, Mosquitto 2.0.21, MQTT 3.1.1 bridges: 8/12. v3.1.1 REJECTED.**
+
+| Test | Result | Notes |
+|---|---|---|
+| T3 | FAIL | Expiry is not carried over a v3.1.1 bridge; H and B kept the record indefinitely |
+| T10 | FAIL | A copy without an expiry flowed back and brought an expired record back on A, H and B. On v3.1.1, expired records come back and never expire again |
+| T7, T8 | FAIL (expected) | Zombies on A and H |
+| T11, T12 | PASS | Tombstones still work |
+
+**Final decisions from the bench test (Phase 2 complete):**
+1. **D10 confirmed:** retained MQTT records are the shared store.
+2. **MQTT v5 bridges are mandatory** on every node and the hub (`bridge_protocol_version mqttv50`).
+3. **Deletes are always tombstones with re-assert** (§4.5). The BBS never publishes an empty retained message to a record topic.
+4. Re-assert runs **live and at startup**. On startup the BBS checks its broker for any record it has
+   tombstoned and re-publishes the tombstone if the original is back. Several re-publishes in a
+   row are normal (stale copies arrive by more than one path), and it settles.
+
+### 4.7 Fallback (if the gate fails)
+
+If the gate fails, revert to design v2: SQLite as the store, a transactional outbox, non-retained
+QoS 1 publishes, and a sync-request topic for catch-up. Everything else in this document (records,
+hashes, topics under `…/state/`, rate limits, commands) carries over unchanged. Only `store.py` differs.
+
+## 5. Record lifetime defaults
+
+| Record | Default expiry | Config key |
+|---|---|---|
+| Local bulletin | 7 days | `BULLETIN_EXPIRATION_DAYS` (existing) |
+| Statewide bulletin | 7 days | `STATE_BULLETIN_EXPIRATION_DAYS` |
+| Message (local or cross-node) | 14 days | `MESSAGE_EXPIRATION_DAYS` |
+| Status / directory | no expiry; status uses Last-Will | — |
+
+`0` means "never expire" (no expiry property is set).
 
 ## 6. User-facing commands (RF)
 
-The BBS only ever transmits in **response** to a received command (D4).
+The BBS only transmits in **response** to a received command (D4).
 
 | Command | Meaning |
 |---|---|
-| `L` | List bulletins, **urgent first** (marked `!`), then newest first; capped at N lines. Statewide tagged `[ST]`, other regions `[NE]` |
-| `L S` / `L L` / `L U` | Statewide only / local only / urgent only |
-| `L <n>` | Next page |
+| `L` | List bulletins: **urgent first** (`!`), then newest; capped at N lines. Statewide tagged `[ST]`, other regions `[NE]` |
+| `L S` / `L L` / `L U` / `L <n>` | Statewide only / local only / urgent only / next page |
 | `R <id>` | Read one bulletin or message in full |
-| `P <text>` | Post local bulletin |
-| `PU <text>` | Post local **urgent** bulletin (priority only — not transmitted) |
-| `PS <text>` | Post **statewide** bulletin |
-| `PSU <text>` | Post **statewide urgent** bulletin |
-| `M` | List your messages (count + headers) |
-| `S <call> <text>` | Leave a message. No RF notification is sent; the recipient sees it next time they send `M` (or any command — see below). Phase 5: delivered to another node if `<call>` is active there |
+| `P <text>` / `PU <text>` | Post local bulletin / local urgent bulletin |
+| `PS <text>` / `PSU <text>` | Post statewide bulletin / statewide urgent bulletin |
+| `M` | Your messages (count + headers) |
+| `S <call> <text>` | Leave a message. No RF notification; the recipient sees it on their next contact. Phase 5: goes to another node if `<call>` is active there |
 | `S <call>@<NODE> <text>` | Explicit cross-node message (Phase 5) |
-| `D <id>` | Delete one of your messages |
-| `N` | Node status: which regions are online / last seen |
-| anything else | Help text, with a one-line status summary |
+| `D <id>` | Delete one of your messages (tombstone) |
+| `N` | Node status: regions online / last seen |
+| anything else | Help, with a status line: `NE BBS: 2 URGENT, 9 bulletins, 1 msg for you. Send L, M or ?` |
 
-**Status hint on every help/unknown reply** (a response, not an unsolicited transmission):
-```
-NE BBS: 2 URGENT, 9 bulletins, 1 msg for you. Send L, M or ? for help
-```
-This replaces the old "you have a new message" notification.
-
-### Handling operator retries (D5)
-
-Because operators simply re-send when they don't see a reply, the BBS must be safe to repeat:
-
-* **Read commands** (`L`, `M`, `R`, `N`, help) — just answer again. Cheap and correct.
-* **Radio auto-retries** (same source + same message number within ~60 s): re-send the ACK, and
-  re-send the cached reply, but **do not run the command again**.
-* **Operator re-issues a post** (new message number, same author + same text within 30 min):
-  do not create a second record; reply `Already posted B12`. Same for `S` with identical text.
+**Handling operator retries (D5):**
+* Read commands: simply answer again.
+* Radio auto-retry (same source + msgno within ~60 s): re-ACK, re-send the cached reply, don't re-run.
+* Operator re-post (same author + same text within 30 min): no new record; reply `Already posted B12`.
 
 Example `L` output (each line ≤ 67 chars):
-
 ```
 !B12 [ST] DEC05 21:48 KD0ABC: EOC activated Level 2. Nets on 146.82
  B11      DEC05 20:10 N0CALL: Shelter Lincoln HS open, need 2 ops
@@ -171,53 +276,44 @@ Example `L` output (each line ≤ 67 chars):
 
 ## 7. Rate limiting (D8)
 
-Rate limiting is the system's defense against a misconfigured radio, a stuck client, or a rogue
-node. All limits are configurable; defaults below are starting points to tune in exercises.
-Implementation: a small token-bucket class (`ratelimit.py`), counters in memory, keyed as shown.
-Exceeding a limit is **logged** (and visible in `status/<NODE>`), never silently ignored in the logs.
+All limits are configurable (`[LIMITS]` in `example_config.ini`). They're implemented as token buckets
+in `ratelimit.py`, and every limit hit is logged in the audit log and shown in `status/<NODE>`.
 
-### 7.1 RF ingress — per callsign (SSID stripped)
+### 7.1 RF ingress, per callsign (SSID stripped)
 
 | Limit | Default | When exceeded |
 |---|---|---|
-| Commands per minute | 6 | Reply once `Rate limit - try again in 5 min`, then stay silent until the window clears (saves airtime) |
-| Commands per hour | 60 | Same |
-| Local posts (`P`,`PU`) per hour | 10 | Reply `Post limit reached` |
-| Statewide posts (`PS`,`PSU`) per hour / per day | 4 / 20 | Reply `Statewide post limit reached` |
-| Messages sent (`S`) per hour | 20 | Reply `Message limit reached` |
+| Commands per minute / hour | 6 / 60 | Reply once `Rate limit - try again in 5 min`, then silent until the window clears |
+| Local posts per hour | 10 | `Post limit reached` |
+| Statewide posts per hour / day | 4 / 20 | `Statewide post limit reached` |
+| Messages sent per hour | 20 | `Message limit reached` |
 
-### 7.2 RF egress — protects the channel
+### 7.2 RF egress (protects the channel)
 
-| Limit | Default |
-|---|---|
-| Max frames per reply (then "L 2 for more") | 5 |
-| Min gap between transmitted frames | 2 s |
-| Max frames per minute (whole node) | 20 |
+Max 5 frames per reply (then `L 2 for more`), at least 2 s between frames, at most 20 frames/min per node.
 
-### 7.3 Federation ingress — per origin node, and per author
+### 7.3 Federation ingress (live records only), per origin node and per author
 
 | Limit | Default | When exceeded |
 |---|---|---|
-| Records per minute from one origin node | 10 | Drop, log, mark origin **throttled** for 15 min |
-| Records per hour from one origin node | 120 | Same |
-| Statewide posts per hour per author (any node) | 6 | Drop and log |
-| Max payload size | 1 KB | Drop and log |
-| Text length | 67 chars | Drop and log |
-| `created` more than 10 min in the future / already expired | — | Drop and log |
-| Stored statewide bulletins (all origins) | 500 | Prune oldest non-urgent first |
+| Records/min from one origin | 10 | Mark origin **throttled** for 15 min; its records are indexed as suppressed |
+| Records/hour from one origin | 120 | Same |
+| Statewide posts/hour per author (any node) | 6 | Suppress that author's excess records |
+| Payload > 1 KB, text > 67 chars, bad hash, `created` > 10 min in future | — | Ignore and log |
+| Indexed statewide bulletins | 500 | Hide oldest non-urgent beyond the cap |
 
-A throttled node's records are dropped, not queued — the origin still holds them, and Phase 4
-sync can recover anything legitimate later.
+Suppressed records stay in the brokers (MQTT can't refuse them). A node operator can clear out a
+misbehaving node's records with the purge tool (Phase 4), which publishes tombstones for them.
 
-### 7.4 Federation egress — protects everyone else from *this* node
+### 7.4 Federation egress (protects others from this node)
 
-The publisher applies the same per-node limits to its own outbox (10/min, 120/h). If a local bug
-or a flood of RF posts would exceed them, records stay in the outbox and drain at the allowed rate.
+A node won't publish more than 10 statewide records/min or 120/hour. Beyond that, `PS`/`PSU` get
+`Statewide busy, resend later` (D5).
 
 ### 7.5 Broker level (coarse backstop)
 
-Mosquitto: `max_packet_size 4096`, `max_queued_messages 10000`, `max_inflight_messages 20`.
-Mosquitto has no per-client message-rate limit, so the application-level limits above are the real control.
+`max_packet_size 4096`, `max_queued_messages 10000`, `max_inflight_messages 20`,
+`autosave_on_changes true` + `autosave_interval 1` (durability; tiny write volume).
 
 ## 8. Data flows
 
@@ -225,102 +321,99 @@ Mosquitto has no per-client message-rate limit, so the application-level limits 
 ```mermaid
 sequenceDiagram
     participant HT as Operator HT (RF)
-    participant NE as BBS node NE
-    participant BR as Brokers (local+hub)
-    participant SW as BBS node SW
+    participant NE as BBS NE
+    participant BNE as Broker NE
+    participant HUB as Hub broker
+    participant BSW as Broker SW
+    participant SW as BBS SW
     participant HT2 as User in SW (RF)
     HT->>NE: PSU EOC activated Level 2
+    NE->>NE: rate limit, dedup, assign NE-000142, hash
+    NE->>BNE: publish retained, QoS1, expiry 7d
+    BNE-->>NE: PUBACK
     NE-->>HT: ack + "Statewide URGENT B12 posted"
-    NE->>NE: rate-limit check, dedup, assign NE-000142, hash, store + outbox row
-    NE->>BR: publish …/bulletin/state (QoS1), within egress limit
-    BR->>SW: deliver
-    SW->>SW: verify hash, dedup on id, ingress rate limit, store
+    BNE->>HUB: bridge (queued if link down)
+    HUB->>BSW: bridge
+    BSW->>SW: deliver (live)
+    SW->>SW: verify hash, rate limit, index
     Note over SW: nothing transmitted on RF
     HT2->>SW: L
     SW-->>HT2: !B40 [ST] DEC05 21:48 KD0ABC: EOC activated Level 2…
 ```
 
-### 8.2 Cross-node direct message (Phase 5)
-1. User at NE sends `S K0XYZ Need status of shelter`.
-2. NE checks its own users; not found. Looks up retained `directory/*` → K0XYZ last active at SW.
-3. NE assigns `NE-000143`, stores (status `forwarded`), publishes to `…/msg/SW`.
-4. SW stores it in K0XYZ's mailbox. **No RF notification.**
-5. Next time K0XYZ sends anything to the SW BBS, the reply hint shows `1 msg for you`; `M` lists it.
-6. (Optional) SW publishes a `read` receipt back so the sender sees it in `M` at NE.
+### 8.2 New or long-offline node catches up
+1. The node's broker starts, and its bridge subscribes to `…/state/#` on the hub.
+2. The hub sends every current retained statewide record; expired ones are already gone.
+3. The BBS subscribes locally, receives them all with `retain=1`, and builds its index.
+   No sync protocol is needed.
 
-If the recipient appears in more than one directory, deliver to the most recent; users can force a node with `@NODE`.
+### 8.3 Cross-node direct message (Phase 5)
+1. User at NE: `S K0XYZ Need status of shelter`. K0XYZ isn't local; the directory says SW.
+2. NE publishes retained `…/state/msg/SW/NE/000143` (expiry 14 days).
+3. SW indexes it into K0XYZ's mailbox. **No RF notification.** K0XYZ sees `1 msg for you` on next contact.
+4. When K0XYZ deletes it with `D`, SW publishes a tombstone, and the record disappears statewide.
+
+Messages are visible on every broker (they replicate via the hub), consistent with D2.
 
 ## 9. Code architecture after refactor
 
 ```
-main.py            -- arg parsing (--config), logging, start threads
-config.py          -- load + validate config (adds [FEDERATION] and [LIMITS])
-db.py              -- SQLite, WAL, schema migrations, UTC handling
-core.py            -- business logic used by BOTH RF commands and MQTT handler:
-                      post_bulletin(), send_message(), list_*(), dedup, record id/seq/hash
-ratelimit.py       -- token buckets for RF ingress/egress and federation ingress/egress
-commands.py        -- parse RF command text -> core -> reply lines (no I/O)
-radio.py           -- the ONE KISS connection: RX loop, ACKs, reply cache, paced replies
-federation.py      -- paho-mqtt client (localhost), outbox publisher, inbound -> core, status/LWT
+main.py          -- args (--config), logging, start threads
+config.py        -- load + validate ([FEDERATION], [LIMITS])
+store.py         -- MQTT client to local broker: publish records, subscribe, startup load,
+                    tombstones, status/LWT. The ONLY module that knows about MQTT.
+index.py         -- SQLite: record index (rebuildable) + local state (read flags, seq,
+                    short IDs, rate counters, audit). WAL mode, migrations.
+core.py          -- business logic used by RF commands: post, list, read, delete, message
+records.py       -- record build/validate/hash, ID and topic helpers
+ratelimit.py     -- token buckets
+commands.py      -- parse RF text -> core -> reply lines (no I/O)
+radio.py         -- the ONE KISS connection: RX loop, ACKs, reply cache, paced replies
 ```
 
-Because of D4, **only the RF thread ever writes to the TNC**, which removes the threading hazard
-around the radio entirely. The MQTT thread only reads/writes the database.
+Local bulletins go through `store.py` too, so a node with federation **off** uses the same code path
+with a broker that simply has no bridge. Mosquitto becomes a required local service, on the same
+footing as Direwolf.
 
-Threads: RF RX/reply loop, MQTT network loop (`loop_start()`), outbox publisher, daily cleanup.
-Each thread uses its own SQLite connection (`journal_mode=WAL`, `busy_timeout=5000`).
+Threads: RF loop, paho network loop, daily cleanup. Only the RF thread writes to the TNC.
 
-**Transactional outbox:** a post inserts the bulletin and an `outbox` row in one transaction; the
-publisher sends outbox rows when connected (and within egress limits) and deletes them on PUBACK.
-Nothing posted during an outage is lost, even across a reboot.
-
-## 10. Database changes (migration v2)
+## 10. SQLite schema (index + local state)
 
 ```sql
 CREATE TABLE schema_version (version INTEGER);
-
-ALTER TABLE bulletins ADD COLUMN record_id TEXT;      -- 'NE-000142', UNIQUE index
-ALTER TABLE bulletins ADD COLUMN origin_node TEXT;
-ALTER TABLE bulletins ADD COLUMN seq INTEGER;
-ALTER TABLE bulletins ADD COLUMN hash TEXT;
-ALTER TABLE bulletins ADD COLUMN scope TEXT DEFAULT 'local';      -- local|state
-ALTER TABLE bulletins ADD COLUMN priority TEXT DEFAULT 'normal';  -- normal|urgent
-ALTER TABLE bulletins ADD COLUMN expires_at TEXT;                 -- UTC ISO
-ALTER TABLE bulletins ADD COLUMN short_id INTEGER;                -- the B12 shown on RF
-
-ALTER TABLE messages ADD COLUMN record_id TEXT;
-ALTER TABLE messages ADD COLUMN origin_node TEXT;
-ALTER TABLE messages ADD COLUMN seq INTEGER;
-ALTER TABLE messages ADD COLUMN hash TEXT;
-ALTER TABLE messages ADD COLUMN dest_node TEXT;
-ALTER TABLE messages ADD COLUMN status TEXT DEFAULT 'new';   -- new|read|forwarded
-ALTER TABLE messages ADD COLUMN read_at TEXT;
-
-CREATE TABLE node_seq  (origin_node TEXT PRIMARY KEY, last_seq INTEGER);  -- own counter + highest seen
-CREATE TABLE outbox    (id INTEGER PRIMARY KEY, topic TEXT, payload TEXT, created TEXT);
-CREATE TABLE users     (callsign TEXT PRIMARY KEY, last_seen TEXT);
-CREATE TABLE audit     (ts TEXT, actor TEXT, action TEXT, detail TEXT);  -- incl. rate-limit events
+CREATE TABLE records (                 -- rebuildable cache of what the broker holds
+  topic TEXT PRIMARY KEY, record_id TEXT UNIQUE, origin_node TEXT, seq INTEGER,
+  type TEXT, scope TEXT, priority TEXT, author TEXT, to_call TEXT, to_node TEXT,
+  created TEXT, expires TEXT, text TEXT, hash TEXT, suppressed INTEGER DEFAULT 0);
+CREATE TABLE short_ids  (record_id TEXT PRIMARY KEY, short_id INTEGER UNIQUE);   -- B12
+CREATE TABLE msg_state  (record_id TEXT PRIMARY KEY, read_at TEXT);
+CREATE TABLE tombstoned (record_id TEXT PRIMARY KEY, at TEXT);
+CREATE TABLE node_seq   (origin_node TEXT PRIMARY KEY, last_seq INTEGER);
+CREATE TABLE users      (callsign TEXT PRIMARY KEY, last_seen TEXT);
+CREATE TABLE throttle   (key TEXT PRIMARY KEY, until TEXT, reason TEXT);
+CREATE TABLE audit      (ts TEXT, actor TEXT, action TEXT, detail TEXT);
 ```
+
+Migration from upstream: on first start, existing `bulletins` and `messages` rows are published as
+local records, and the old tables are renamed `*_legacy`.
 
 ## 11. Configuration additions
 
-See the commented `[FEDERATION]` and `[LIMITS]` blocks in `example_config.ini`. Federation is
-**off by default**, so the fork remains a drop-in replacement for upstream.
+See the commented `[FEDERATION]` and `[LIMITS]` blocks in `example_config.ini`. Federation is **off by
+default**. With federation off, the node still uses its local broker as the store.
 
 ## 12. Notes on Part 97
 
-* No encryption anywhere (D1) — consistent with §97.113(a)(4) on RF and on AREDN links.
-* The BBS identifies with its own callsign on every transmission it makes (replies only). Each
-  bulletin keeps its author's callsign in the text shown on RF, and the audit log records origin
-  node and author.
-* Content is entered only by licensed operators over RF; there is no Internet/web entry path
-  that could put non-amateur traffic on the air.
+* No encryption anywhere (D1), which is consistent with §97.113(a)(4) on RF and on AREDN links.
+* The BBS identifies with its own callsign on its replies. Each bulletin shown on RF keeps its
+  author's callsign, and the audit log records origin node and author.
+* Content enters only from licensed operators over RF; there is no Internet/web entry path.
 
-## 13. Open questions for ARES leadership
+## 13. Open questions for leadership
 
 1. Where does the hub broker live (cloud VPS, EOC, both)? Who administers it?
-2. Is there AREDN/HamWAN coverage between regions, or is the link Internet-only?
-3. Region IDs and naming (match ARES districts?).
-4. Retention for statewide bulletins — same 7 days as local, or different?
+2. AREDN/HamWAN coverage between regions, or Internet only?
+3. Region IDs (match districts?).
+4. Statewide bulletin and message retention periods.
 5. Starting values for rate limits — review after the first exercise.
-6. Do served agencies want an export (CSV/PDF) of the bulletin log for after-action reports?
+6. Export of the bulletin log for after-action reports?
